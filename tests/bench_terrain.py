@@ -14,7 +14,10 @@ import time
 import numpy as np
 import torch
 
-import diffneusim as dn
+import pathlib  # noqa: E402
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))   # this checkout's package, not an installed one
+import diffneusim as dn  # noqa: E402
 
 body = sys.argv[1] if len(sys.argv) > 1 else "M356C-SRC"
 n = int(sys.argv[2]) if len(sys.argv) > 2 else 1024
