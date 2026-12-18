@@ -12,6 +12,10 @@ G1 tracking benchmark with its MuJoCo transfer check) are in the companion repos
 
 The paper: [arXiv:2611.41579](https://arxiv.org/abs/2611.41579) (Son and Song, 2026); how to cite it is under Citation.
 
+**This is 1.2.0a1, an alpha release** of the next version, for users who want its new engine options and checks before 1.2.0. Install
+it with `pip install --pre diffneusim` (or `pip install diffneusim==1.2.0a1`); without `--pre`, pip keeps installing 1.1.1, the
+latest final release. What changed since 1.1.1: `CHANGES.md`.
+
 ## Contents
 
 | folder | what it holds |
@@ -20,13 +24,16 @@ The paper: [arXiv:2611.41579](https://arxiv.org/abs/2611.41579) (Son and Song, 2
 | `diffneusim/core/` | the C++ / CUDA engine: muscle laws (Millard, Geyer), the soft-contact law, the generated per-body kernels, the CPU build |
 | `diffneusim/bindings/` | the PyTorch extension units |
 | `diffneusim/models/` | the shipped bodies and their muscle cases (see Bodies) and the Unitree G1 model |
-| `tests/` | the checks that run without a GPU (the cases against their bodies) |
+| `tests/` | the cases against their bodies and the engine's own checks (the GPU tests skip without CUDA) |
+| `docs/` | `training-at-full-speed.md`: the fast training path, what each piece is worth and how to measure it |
 | `LICENSES/` | the full text of every third-party licence named in `NOTICE` |
 
 ## Install
 
 Requirements: Linux or WSL2, an NVIDIA GPU (the paper's runs used a 24 GB RTX 4090; diffneusim-experiments's README gives what each
-of its trainings needs), the CUDA 12.8 toolkit (the extensions compile with its `nvcc`), a C++ compiler,
+of its trainings needs), the CUDA 12.8 toolkit (the extensions compile with its `nvcc`), a C++ compiler (the CPU engine's builds
+need GCC 12 or newer, or clang; with GCC 11, Ubuntu 22.04's default, the GPU engine builds and runs, and the viewer's live
+simulation builds without the newer flag: Options),
 Python 3.10 to 3.12 as a final release, and PyTorch 2.11.0 built for CUDA 12.8. The engine's extensions compile on first use as C++17
 (their caches follow `TORCH_EXTENSIONS_DIR`, `TORCHINDUCTOR_CACHE_DIR` and `TRITON_CACHE_DIR`).
 
@@ -49,8 +56,8 @@ The engine's CUDA sources and the bodies ship inside `diffneusim`, so every inst
 
 ```bash
 pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cu128     # first: torch 2.11.0+cu128
-pip install "diffneusim[viz]"                                               # from PyPI (viz: the renderer, video writer and viewer)
-git clone https://github.com/neumovelab/diffneusim && cd diffneusim && pip install -e ".[viz]"   # or a clone, editable
+pip install --pre "diffneusim[viz]"                                         # from PyPI: this alpha (viz: the renderer, video writer and viewer)
+git clone -b next https://github.com/neumovelab/diffneusim && cd diffneusim && pip install -e ".[viz]"   # or a clone of the alpha's branch, editable
 ```
 
 ### MuJoCo: three stages, three versions
@@ -104,8 +111,9 @@ The API follows MuJoCo's model / data split, batched and torch-native (`diffneus
 import numpy as np, torch
 import diffneusim as dn
 
-m = dn.Model.load("M290C-SRC")                       # a shipped body; floor="rhlsdef_n6t12" picks another contact floor
-d = dn.Data(m, n=512)                                # 512 worlds, batch first, on the GPU: d.q, d.v, d.warm, d.lce, d.act
+m = dn.Model.load("M290C-SRC")                       # a shipped body, or a copy of its .dnmodel with an "option" block (Options)
+d = dn.Data(m, n=512)                                # 512 worlds, batch first, on the GPU: d.q, d.v, d.warm, d.lce, d.act (float32;
+                                                     # dtype=torch.float64 for the reference precision)
 q0 = np.loadtxt(m.model_path.with_name(m.model_path.stem + "_qk.txt"))          # the body's standing pose (nq values)
 dn.reset(m, d, torch.tensor(q0, dtype=torch.float32, device="cuda").expand(d.n, -1))  # pose, v = 0, fibres to equilibrium
 u = torch.full((d.n, m.nmus), 0.1, device="cuda")    # muscle excitation in [0, 1], one row per world
@@ -118,6 +126,9 @@ q1[:, 2].sum().backward()                            # u.grad: d(pelvis height) 
 ```
 
 One muscle body per process: the body's build is compiled into the engine extension when it is first loaded.
+
+A training loop around these calls reaches the paper's rate (about 200k world-steps/s on an RTX 4090) only with its window captured as
+CUDA graphs, its task code in few kernels and its learner sized as the paper's: docs/training-at-full-speed.md.
 
 ## Records and the viewer
 
@@ -140,6 +151,11 @@ activations in [0, 1], `dt` the frame step in seconds. From the shell: `python -
 `python -m diffneusim.viz view PATH [--shot PNG]`, `python -m diffneusim.viz bodies`. The interactive viewer with all its options:
 `python -m diffneusim.viz.viewer PATH`; `--sim` runs a shipped muscle body live on the CPU build of the engine (a C++ compiler is
 needed once to build it).
+
+The viewer and the offline renderer draw on white by default: a white backdrop, a light floor grid and soft shadows, with one key light
+that follows the camera. The look is a render option, `RenderOptions(look="studio")` (the viewer's and `to_mp4`'s `--look studio`) for
+the dark studio look. A record may carry its own backdrop, as MuJoCo's skybox texture (`write_dnrec(..., skybox=(rgb1, rgb2))`: top
+and horizon colours), and `RenderOptions.background` (`to_mp4 --background r,g,b`) replaces both with one flat colour.
 
 ### Extension interface (C++ / CUDA)
 
@@ -198,15 +214,93 @@ release, `diffneusim==1.1.1`); a change to any of them is a change of the engine
 
 ### Options
 
-The engine's options come from the model's load arguments and the API (`diffneusim.options`), never from the environment. Wherever a
-faster implementation exists it is the default; `diffneusim.options.FAST_DEFAULTS` lists those options with their paper values
-(compiled, pointwise kinematics and compiled twists by default; the paper's runs used the eager forms), and the paper's runs set them
-explicitly. The process variables stay environment variables: `OMP_NUM_THREADS`, `CUDA_VISIBLE_DEVICES`, `CUDA_HOME`, `CXX`,
+Every setting that changes results is an option of the model file's option block, as MuJoCo reads `<option>`: a copy of a shipped body's
+`.dnmodel` with an `"option"` block (`diffneusim.model.write_model(path, body, option)` writes one; `Model.load(path)` loads it, and
+`m.opt` holds the runtime ones, read-only). For a run that loads its model with `Model.load`, such a setting set another way
+(`diffneusim.options.set`, `dn.Options`, a load argument) to a value the model file does not carry is refused, naming its option;
+code that makes the engine from `diffneusim.engine.engine14` without `Model.load` runs the engine options as set through
+`diffneusim.options.set`. Nothing is read from the environment. The one choice outside
+the model file is the state's precision, chosen on `Data` (`dtype`: float32, the fast default, or float64, the reference, as MuJoCo's
+precision is its build's, not its model's); `d.dtype` reports it, and `dn.settings(m, d)` records it with every option-block setting's
+value (the block's or its default) for a run's log. The option block's keys:
+
+| key | what it sets | default | MuJoCo |
+|---|---|---|---|
+| `iterations` | the contact solve's Newton iteration cap | the law's | `<option iterations>` |
+| `fibre_newton_iters` | the fibre solve's fixed Newton count, in the step and the reset | 6 | none (MuJoCo's muscles have no fibre state) |
+| `timestep`, `nsub` | the control step as `nsub` substeps of `timestep` seconds | the law's 5 of 2 ms | `<option timestep>` |
+| `rom_knee` | the hips' range spring past its bound, `"legacy"` or `"refsafe"` | `"legacy"` | none |
+| `reset_rounds` | the reset's fibre equilibrium rounds | 8 | none (MuJoCo's reset computes no equilibrium) |
+| `reset_schedule` | a Millard case's reset as fibre solve launches instead, `[[rounds, dt], ...]` | the law's | none |
+| `reset_f32` | that schedule's rounds at a float32 engine's precision (a Millard case's) | false (float64 copies) | none |
+| `floor` | the contact floor, one of the body's floor builds (`models/BODIES.toml` `floors`, e.g. `"rhlsdef_n6t12"`) | the body's own | the floor's `<geom>` / `<pair>` contact parameters |
+| `fk_compile`, `fk_pointwise`, `twist_compile` | the kinematics' compiled forms (below) | true | none (an implementation choice) |
+
+The engine reads each through an engine option of its own (`diffneusim.options`), which `Model.load` sets from the block; the loaded
+engine reports what it runs, and a mismatch is refused. Wherever a faster implementation exists it is the default; `diffneusim.options.FAST_DEFAULTS` lists those
+model options with their paper values. They are the kinematics' (`dn.kinematics(m)`): `fk_compile` (forward kinematics compiled),
+`fk_pointwise` (the compiled form's constant contractions as pointwise products) and `twist_compile` (body twists compiled), each
+`true` when left out; the paper's runs used the eager forms, which a copy of the model with
+`"option": {"fk_compile": false, "fk_pointwise": false, "twist_compile": false}` gives
+(`diffneusim.model.write_model(path, body, option)` writes one; `Model.load(path)` loads it). They change the kinematics' rounding,
+not the engine's step. `DN_FK_COMPILE`, `DN_FK_POINTWISE`, `DN_TWIST_COMPILE`, `DN_RENDER_LOOK`, `D16_G1_LAW` (the G1's law file is
+given where the law is made, `g1_law.CpuLaw` / `GpuLaw(..., law_path=...)`) and `DN_VIEW_FIBER_INIT_ITERS` (the viewer's live
+simulation resets with the model's `reset_rounds`), options until this release, are refused with where each setting is now
+(`diffneusim.options.MOVED`). The former `dn.Options` fields are refused the same way (`fibre_newton_iters`, `reset_rounds`,
+`millard_schedule` now `reset_schedule`, `millard_f32` now `reset_f32`, `rom_knee`), and so is `Model.load(floor=...)` unless the
+model file carries that floor. Three engine options change no result and stay options: the tape's budget (`X14_TAPE_BUDGET_GB`, which
+admits a window or refuses it; two budgets that both admit it give the same results bit for bit), the viewer's live simulation in
+float64 (`DN_VIEW_CPU_F64`, its label names the precision) and the CPU engine's build without its debug flag (`DN_CPU_NO_VARINIT`).
+`X14_VARIANT` selects the bodiless 14x law of the engine's own tests, which no body reads; `Model.load` refuses another value.
+The process variables stay environment variables: `OMP_NUM_THREADS`, `CUDA_VISIBLE_DEVICES`, `CUDA_HOME`, `CXX`,
 `XDG_CACHE_HOME`, torch's cache directories, and three build-flag variables for developers (`D16_ENGINE_EXTRA`, `SOFT14_EXTRA`,
 `SOFT_CAPI_EXTRA`: extra compiler flags for the G1 extension and the two CPU libraries). The viewer's CPU engine compiles with
 `-ftrivial-auto-var-init=pattern`; with a compiler that lacks it (GCC < 12), build without it through the option
 `DN_CPU_NO_VARINIT=1` (or the viewer's `--cpu-no-varinit`); no environment variable is read for it. diffneusim-experiments's walking
 check builds without it, as the paper's reads were built.
+
+**An option set is the option the engine runs.** A value set through `diffneusim.options.set` is never replaced: setting another
+value for it is refused. A setting of the option block set directly to a value the model file does not carry is refused at
+`Model.load`, so `options.set(ENGINE14_KFIB="8")` followed by `Model.load(body)` stops and names the option block's
+`fibre_newton_iters`. An option that enters a build or is read at import (`diffneusim.options.COMPILE_TIME` and the import-time options)
+cannot change once a module that reads it is imported. The engine extension's name hashes the exact compiler flags it is built with
+and every file it reads, so each compile-time option has its own build; `dn.compiled_options()` returns the flags of every engine build
+loaded in the process, for a job to assert what it runs (`tests/test_option_integrity.py`).
+
+**Contact capacity.** A substep holds at most 64 contacts and 255 constraint rows (a condim-3 contact is 4 rows). Past either, the
+substep overflows: the forward holds that world's state and the adjoint refuses the window (`Tape.reset` raises), so a run stops
+rather than train on a wrong gradient (`Tape(..., on_adjoint_flag="drop_world")` drops such a world's gradient instead).
+
+**The Newton cap.** The contact solve of a 14x body stops at its law's iteration cap (6 for the `n6t12` floors, 4 for the plain
+`mmfloor` floors), or earlier at its tolerance. The cap is a setting of the model, as MuJoCo reads `iterations` from `<option>`: a
+`.dnmodel` may carry `"option": {"iterations": N}`, and `Model.load` builds the engine with that cap. The option block is how a run
+sets the cap: `X14_ITERATIONS` set directly is refused at `Model.load` unless the model's option block carries the same value, so a
+run's cap cannot differ from its model file. A model without it, every shipped model, runs its law's own cap, bit
+for bit as before. `Model.load` takes a shipped body's name, its `.dnmodel`, or a copy of that file that differs only in its option
+block (the engine is built for the shipped bodies). The loaded build reports the cap it runs, and a build whose cap is not the one asked
+for is refused; `m.iterations` is the cap. A solve that stops at its cap is counted per step (`tape.capped`); its gradient is kept.
+
+**The control step's substeps.** `"option": {"timestep": h, "nsub": N}` (both or neither) runs each control step as N substeps of h
+seconds in place of the law's 5 of 2 ms, a separate build (`m.timestep`, `m.nsub`; the same rules: from the model file only, refused
+on a mismatch, the default kernels unchanged without it). The control step keeps its duration (N h equals the law's 10 ms), and h is
+at most half the law's smallest contact or limit solref time constant, where MuJoCo's refsafe bound leaves the build's precomputed
+contact terms as they are (M356C: 3.77 ms); `Model.load` refuses anything else. The rigid step, the muscle
+stage, the adjoint and the divergence bound (pi / h) run at h, and the adjoint differentiates that step; the reset keeps the law's
+timestep. Fewer substeps cost less (the engine's kernels run once per substep) and change the physics: it is a training option, and
+a policy trained with it is evaluated in the law's substeps.
+
+**The hips' range of motion.** A hip (a ball joint) is bounded by a passive spring past each of its three angle bounds, evaluated
+explicitly at the 2 ms substep, which cannot hold a pose far past a bound: a world started 0.45 rad or more past one diverges in its
+first control step. `reset` refuses a pose past a hip bound by more than `m.rom_tolerance` (0.287 rad) unless given
+`allow_rom_excess=True` (recorded in `d.rom_excess`); `diffneusim.project_rom(m, q)` moves such a pose inside the ranges, as a reset
+clamps a hinge to its range. The model option `"option": {"rom_knee": "refsafe"}` (a copy of the `.dnmodel`; `m.rom_knee`) builds
+the engine whose spring turns linear at that tolerance, stable far past the bound and bit for bit the default's for hips within it;
+`"legacy"` (the default) is every release's law. `X14_ROM_KNEE` set directly is refused unless the model file carries the same law,
+and `dn.Options(rom_knee=...)` is refused.
+A step whose state is non-finite or has a speed past pi / h is refused (`Tape(..., allow_diverged=True)` and
+`step(..., allow_diverged=True)` record it instead). Under `Tape(..., allow_diverged=True)` a diverged world's gradient is also
+zeroed from its last diverged step back to the window's start (`diverged_grad="drop"`, the default; `"keep"` is the recorded
+opt-out).
 
 ## Licence
 

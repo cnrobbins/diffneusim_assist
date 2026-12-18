@@ -105,6 +105,13 @@ template <class T> void build(Dev<T>& D, const std::vector<torch::Tensor>& tabs,
   t.site_body = up_t<int>(tabs[23]); t.site_off3 = up_t<T>(tabs[24]); t.site_moving = up_t<int>(tabs[25]); t.site_cdof_q = up_t<int>(tabs[26]);
   t.site_slot = up_t<int>(tabs[27]); t.site_coef = up_t<T>(tabs[28]); t.body_jtype = up_t<int>(tabs[29]); t.body_jaxis = up_t<T>(tabs[30]);
   t.body_cpl_qadr = up_t<int>(tabs[31]); t.body_cpl_coef = up_t<T>(tabs[32]);
+  const auto tp = [&](int i) { return static_cast<const T*>(tabs[i].data_ptr()); };
+  sg::MusRecSrc<T> rs{tp(12), tp(13), tp(14), tp(0), tp(1), tp(2), tp(3), tp(11), tabs[15].data_ptr<int>()};
+  {   // the kernels' site records and moving-site masks (k_mus_host.cuh)
+    const std::vector<T> sr = sg::mus_site_recs<T>(nsite, tabs[23].data_ptr<int>(), tabs[25].data_ptr<int>(), static_cast<const T*>(tabs[24].data_ptr()));
+    const std::vector<int> mm = sg::mus_site_mmask(nm, tabs[16].data_ptr<int>(), tabs[25].data_ptr<int>());
+    t.site_rec = up<T>(sr.data(), sr.size()); t.site_mmask = up<int>(mm.data(), mm.size());
+  }
   sg::MusSlots<T>& sl = D.ms;
   sl.nslot = ns; sl.nlev = static_cast<int>(dims[5]); sl.nround = static_cast<int>(dims[6]); sl.nseed = static_cast<int>(dims[9]);
   sl.lev_off = up_t<int>(tabs[33]); sl.parent = up_t<int>(tabs[34]); sl.kjt = up_t<int>(tabs[35]); sl.qadr = up_t<int>(tabs[36]);
@@ -146,8 +153,16 @@ template <class T> void build(Dev<T>& D, const std::vector<torch::Tensor>& tabs,
     t.law = js::soft::kLawMillard; t.nmset = K; t.ncurve = NC; t.pfl_curve = up_t<int>(tabs[54]);
     t.mset = up_t<int>(tabs[45]); t.pen_h = up_t<T>(tabs[46]); t.lce_min = up_t<T>(tabs[47]); t.pfl_a = up_t<T>(tabs[48]); t.pfl_b = up_t<T>(tabs[49]);
     t.mc_i = up_t<int>(tabs[50]); t.mc_f = up_t<T>(tabs[51]); t.mc_knot = up_t<T>(tabs[52]); t.mc_sinmax = up_t<T>(tabs[53]);
+    const std::vector<T> cells = sg::mus_millard_cells<T>(nk, static_cast<const T*>(tabs[52].data_ptr()));   // the knots' cell records
+    t.mc_cell = up<T>(cells.data(), cells.size());
+    rs.pen_h = tp(46); rs.lce_min = tp(47); rs.pfl_a = tp(48); rs.pfl_b = tp(49); rs.sinmax = tp(53);
+    rs.mset = tabs[45].data_ptr<int>(); rs.pfl = tabs[54].data_ptr<int>();
   }
 #endif
+  {   // the kernels' per-muscle records (k_mus_host.cuh mus_muscle_recs)
+    const std::vector<T> mr = sg::mus_muscle_recs<T>(nm, rs);
+    t.mus_rec = up<T>(mr.data(), mr.size());
+  }
 #if defined(D16_BODY_MUS_SPLIT)
   {   // the classes from the same arrays, in mus_upload_tables' layout (the tables a[0..42], the perm a[51]); its checks abort on a failure
     int dm[sg::kMusKD + 1];
@@ -234,7 +249,7 @@ template <class T> struct CudaLaunch14 {
 template <class T>
 void step_t(const Dev<T>& D, std::vector<torch::Tensor> b, int nsub, int dt_iters, double dt, int parts) {
   TORCH_CHECK(D.ready, "init() first");
-  TORCH_CHECK(dt == MD::TIMESTEP, "the muscle stage's dt is the law's timestep");
+  TORCH_CHECK(dt == D16_X14_H(MD), "the muscle stage's dt is the step's timestep (the law's, or X14_TIMESTEP's)");
   torch::Tensor &qpos = b[0], &qvel = b[1], &warm = b[2], &lce = b[3], &act = b[4], &u = b[5];
   torch::Tensor &oq = b[6], &ov = b[7], &ow = b[8], &olce = b[9], &oa = b[10];
   torch::Tensor &sq = b[11], &sv = b[12], &sw = b[13], &slce = b[14], &sa = b[15];
@@ -295,7 +310,7 @@ void equil_t(const Dev<T>& D, std::vector<torch::Tensor> b, int niter, int outer
   // Millard's reset runs its rounds at a large dt (engine14.EQUIL_DT_MILLARD): the static residual's Newton
   TORCH_CHECK(dt >= MD::TIMESTEP, "the equilibration's dt is the law's timestep or larger (Millard's static reset)");
 #else
-  // The Geyer-root arm (engine14's X14_EQUIL_SCHEDULE): the same relaxation for the reset only. k_mus_equil passes dt at run
+  // A Geyer case's reset: the same relaxation, for the reset only. k_mus_equil passes dt at run
   // time to muscle_fiber_h; the step's own check (step_t) is unchanged, and the default reset's dt (TIMESTEP) passes as before.
   TORCH_CHECK(dt >= MD::TIMESTEP, "the equilibration's dt is the law's timestep or larger (a static reset)");
 #endif
@@ -372,7 +387,7 @@ void adjoint_t(const Dev<T>& D, std::vector<torch::Tensor> b) {
   torch::Tensor &rec = b[0], &a0 = b[1], &u = b[2], &wq = b[3], &wv = b[4], &qbar = b[5], &vbar = b[6], &flags = b[7];
   const int64_t n = wq.size(0);
   const auto st = rec.scalar_type();
-  chk(rec, st, {MD::NSUB, n, TL14.words}, "rec");
+  chk(rec, st, {D16_X14_N(MD), n, TL14.words}, "rec");
   for (torch::Tensor* t : {&a0, &u}) chk(*t, st, {n, NM}, "a0 / u");
   for (torch::Tensor* t : {&wq, &wv, &qbar, &vbar}) chk(*t, st, {n, NV}, "wq / wv / qbar / vbar");
   chk(flags, torch::kInt32, {n}, "flags");
@@ -447,7 +462,7 @@ void adjoint_raw_t(const Dev<T>& D, std::vector<torch::Tensor> b) {
   torch::Tensor &rec = b[0], &a0 = b[1], &u = b[2], &q = b[3], &q1 = b[4], &gq1 = b[5], &gv1 = b[6], &gq = b[7], &vbar = b[8], &flags = b[9];
   const int64_t n = q.size(0);
   const auto st = rec.scalar_type();
-  chk(rec, st, {MD::NSUB, n, TL14.words}, "rec");
+  chk(rec, st, {D16_X14_N(MD), n, TL14.words}, "rec");
   for (torch::Tensor* t : {&a0, &u}) chk(*t, st, {n, NM}, "a0 / u");
   for (torch::Tensor* t : {&q, &q1, &gq1, &gq}) chk(*t, st, {n, NQ}, "q / q1 / gq1 / gq");
   for (torch::Tensor* t : {&gv1, &vbar}) chk(*t, st, {n, NV}, "gv1 / vbar");
@@ -477,11 +492,11 @@ void adjoint_mus_raw_t(const Dev<T>& D, std::vector<torch::Tensor> b) {
   torch::Tensor &gq = b[10], &vbar = b[11], &lbar = b[12], &abar = b[13], &ubar = b[14], &flags = b[15], &scr = b[16];
   const int64_t n = q.size(0);
   const auto st = rec.scalar_type();
-  chk(rec, st, {MD::NSUB, n, TL14.words}, "rec");
+  chk(rec, st, {D16_X14_N(MD), n, TL14.words}, "rec");
   for (torch::Tensor* t : {&a0, &u, &lce1, &gl1, &ga1, &lbar, &abar, &ubar}) chk(*t, st, {n, NM}, "muscle-sized");
   for (torch::Tensor* t : {&q, &q1, &gq1, &gq}) chk(*t, st, {n, NQ}, "q-sized");
   for (torch::Tensor* t : {&gv1, &vbar}) chk(*t, st, {n, NV}, "v-sized");
-  chk(flags, torch::kInt32, {MD::NSUB, n}, "flags");
+  chk(flags, torch::kInt32, {D16_X14_N(MD), n}, "flags");
   chk(scr, st, {static_cast<int64_t>(d16::adj14::adj14_mus_scratch_elems(static_cast<int>(n)))}, "scratch");
   TORCH_CHECK(D.V != nullptr && D.ready, "adjoint_mus_raw: init() first");
   cudaStream_t s = at::cuda::getCurrentCUDAStream();
@@ -576,13 +591,17 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("mus_scratch_elems", [](int64_t n) { return static_cast<int64_t>(d16::adj14::adj14_mus_scratch_elems(static_cast<int>(n))); },
         "the composed backward's scratch elements for n worlds");
   m.def("hand_words", []() { return HL.words; }, "the hand record's words");
-  m.def("sizes", []() { return std::vector<int64_t>{NQ, NV, NM, MD::NB, MD::NPR, MD::NSUB, D16_BODY_NS, D16_BODY_MKD, D16_BODY_NSLOT}; },
+  m.def("sizes", []() { return std::vector<int64_t>{NQ, NV, NM, MD::NB, MD::NPR, D16_X14_N(MD), D16_BODY_NS, D16_BODY_MKD, D16_BODY_NSLOT}; },
         "the body this extension was built for: nq, nv, nm, nb, npr, nsub, ns, mkd, nslot (engine14.SIZE_FIELDS)");
 #ifdef D16_X14_MILLARD
   m.def("law", []() { return 1; }, "the muscle law this extension was built for: 0 Geyer 2010, 1 Millard 2013 (D16_X14_MILLARD)");
 #else
   m.def("law", []() { return 0; }, "the muscle law this extension was built for: 0 Geyer 2010, 1 Millard 2013 (D16_X14_MILLARD)");
 #endif
+  m.def("newton_iterations", []() { return kNewtonIters; }, "the Newton solve's iteration cap this extension runs (x14_engine_kernels.cuh)");
+  m.def("law_iterations", []() { return MD::ITERATIONS; }, "the law's own iteration cap (its option iterations)");
+  m.def("timestep", []() { return static_cast<double>(D16_X14_H(MD)); }, "the substep this extension runs (s): the law's, or X14_TIMESTEP's");
+  m.def("law_timestep", []() { return MD::TIMESTEP; }, "the law's own substep (s)");
   m.def("attrs", &attrs, "(regs, local bytes, static shared bytes, blocks / SM) of the f32 kernels");
 #if defined(D16_X14_ADJ5)   // present only in a build with the 14x's k_adj14 at 5 per SM: the paper's builds assert its absence
   m.def("x14_adj5", []() { return 1; }, "this extension was built with D16_X14_ADJ5 (deck-only numbers)");

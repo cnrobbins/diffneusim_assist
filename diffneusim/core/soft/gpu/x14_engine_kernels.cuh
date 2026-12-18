@@ -16,6 +16,14 @@ namespace K = d16::kp14;
 namespace L2 = d16::l2x14;
 namespace l3 = js::soft::gpu::l3;
 namespace sg = js::soft::gpu;
+// the Newton solve's iteration cap this build runs: X14_ITERATIONS's (-DD16_X14_ITERATIONS, which Model.load sets from a model's
+// "option": {"iterations": N}, or a measurement sets), else the law's own (MD::ITERATIONS). The bindings report it (newton_iterations)
+// and the loaders refuse a build whose cap is not the one asked for
+#if defined(D16_X14_ITERATIONS)
+constexpr int kNewtonIters = D16_X14_ITERATIONS;
+#else
+constexpr int kNewtonIters = MD::ITERATIONS;
+#endif
 // NRH: the hand's rows and the row cap (L2::NR, 255; was 192). NRK: the big path's rows in shared memory, NRH rounded up to the
 // solve's 32-row words (l3.cuh: RT = NR / 32 words per lane)
 constexpr int NQ = MD::NQ, NV = MD::NV, NM = D16_BODY_NM, NR = 128, NRH = L2::NR, NRK = (NRH + 31) / 32 * 32, NC = L2::NC, KD = L2::KD;
@@ -116,7 +124,15 @@ __device__ __forceinline__ int big_world(const int* order, const int* nbig) {
 #if defined(D16_B416_KPOST9)   // 9 worlds per SM on sm_89: 9 x roundup_128(S + 1,024) <= 102,400, so S <= 10,240 B (l3.cuh's reordered Shared)
 static_assert(sizeof(l3::Shared<float, NV, NR>) <= 10240, "D16_B416_KPOST9: kpost14_f32's shared memory must fit 9 worlds per SM");
 #endif
-__global__ void __launch_bounds__(32, 15) kpost14_f32(l3::Args<float> a, const int* order, const int* nbig) {
+#if defined(D16_NV_GT64)   // a phase B body's fast path holds more shared memory (8 or 9 worlds per SM): its bound as before
+constexpr int kPost14Blocks = 15;
+#else   // 16 worlds per SM on sm_86 and sm_89: <= 5,376 B of shared memory per block (100 KB per SM, 1 KB reserved per block, 128-byte
+        // granularity) and <= 128 registers. 2,048 worlds on the 4090's 128 SMs are then one wave (at 15, a second wave of 128 worlds took
+        // about as long as the first)
+constexpr int kPost14Blocks = 16;
+static_assert(sizeof(l3::Shared<float, NV, NR>) <= 5376, "kpost14_f32 at 16 worlds per SM: its shared memory within 5,376 B");
+#endif
+__global__ void __launch_bounds__(32, kPost14Blocks) kpost14_f32(l3::Args<float> a, const int* order, const int* nbig) {
   __shared__ l3::Shared<float, NV, NR> s;
   const int w = fast_world(order, nbig, a.nw);
   if (w >= 0) l3::world_hand<float, NV, NR, NC, NRH, KD, X14Opts>(a, s, w, threadIdx.x & 31);
@@ -223,7 +239,8 @@ template <class T, class L> void x14_control_step(L& launch, const X14Bufs<T>& B
       l3::Args<T> a{};
       a.nw = B.n; a.nq = NQ; a.hand = B.hand; a.nefc = B.nefc;
       a.qpos = iq; a.qvel = iv; a.warm = iw; a.kd = B.kd; a.hinge_qadr = B.hinge_qadr;
-      a.h = T(MD::TIMESTEP); a.tol = T(MD::TOLERANCE); a.iterations = MD::ITERATIONS; a.order = nullptr;
+      a.h = T(D16_X14_H(MD)); a.tol = T(MD::TOLERANCE); a.order = nullptr;
+      a.iterations = kNewtonIters;
       a.a_star = w1; a.a_adv = B.aadv; a.qvel1 = v1; a.qpos1 = q1; a.qfrc_c = nullptr; a.LH = nullptr; a.LQ = nullptr; a.zone = nullptr;
       a.zone_words = TL14.n_zone; a.niter = B.niter; a.flags = B.kflags; a.nls = B.nls;
       a.nfact = B.nfact; a.cycles = B.cycles; a.prof = nullptr;
