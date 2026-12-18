@@ -2,8 +2,9 @@
 
     python -m diffneusim.model.terrain BODY SUFFIX --boxes TERRAIN.json [--label NAME]
     python -m diffneusim.model.terrain BODY SUFFIX --stairs RISE,RUN,N [--landing 2.0] [--width 1.6] [--x0 0.0] [--tread 0.06]
-    m = dn.Model.load(BODY, floor=SUFFIX)                       # the body on that terrain (same model file and muscle case)
-    boxes = terrain.boxes(BODY, SUFFIX)                         # its boxes (records: diffneusim.viz.write_record(..., floor=SUFFIX))
+    path = write_model(PATH, BODY, {"floor": SUFFIX})          # a copy of the body's model file whose option floor is the terrain
+    m = dn.Model.load(path)                                     # the body on that terrain (same muscle case)
+    boxes = terrain.boxes(BODY, SUFFIX)                         # its boxes (a record of the copy carries them: diffneusim.viz.write_record)
 
 TERRAIN.json: {"boxes": [{"center": [x, y, z], "half_size": [hx, hy, hz], "name": "step1"}, ...], "note": "..."}, in the world frame,
 axis-aligned, z up; the floor plane z = 0 stays. --stairs builds an ascent along +x from x0: N steps of rise RISE and run RUN, then a

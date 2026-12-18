@@ -24,7 +24,12 @@ n = int(sys.argv[2]) if len(sys.argv) > 2 else 1024
 placement = sys.argv[3] if len(sys.argv) > 3 else "floor"
 H = int(sys.argv[4]) if len(sys.argv) > 4 else 32
 base, _, floor = body.partition(":")
-m = dn.Model.load(base, floor=floor or None)
+if floor:   # a terrain floor is a model option: a copy of the body's model file with option floor
+    import tempfile
+    from diffneusim.model import write_model
+    m = dn.Model.load(write_model(pathlib.Path(tempfile.mkdtemp()) / f"{base}_{floor}.dnmodel", base, {"floor": floor}))
+else:
+    m = dn.Model.load(base)
 from diffneusim.engine import d16_body as B  # noqa: E402
 
 law = json.load(open(B.LAW))

@@ -25,9 +25,10 @@ f64 = torch.float64
 
 
 @pytest.fixture(scope="module")
-def setup():
+def setup(tmp_path_factory):
     torch.manual_seed(0)
-    m = dn.Model.load(BODY, floor=FLOOR)
+    from diffneusim.model import write_model
+    m = dn.Model.load(write_model(tmp_path_factory.mktemp("terrain") / f"{BODY}_{FLOOR}.dnmodel", BODY, {"floor": FLOOR}))
     from diffneusim.engine import d16_body as B, soft14
     law = json.loads(pathlib.Path(B.LAW).read_text(encoding="utf-8"))
     T = law["terrain"]

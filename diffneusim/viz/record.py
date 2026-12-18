@@ -13,21 +13,21 @@ coordinates and order:
     activation  (T, nm)   muscle activations in [0, 1] (bodies with muscles)
     dt          scalar    the time between frames, seconds
 Optional: action (T, n_actions), reward (T,), z, tau. The body is a shipped body's name (diffneusim.model.bodies()) or a
-.dnmodel path; the record embeds the body, so it opens on its own. floor: a shipped body's terrain floor (diffneusim.model.terrain),
-whose boxes the record carries, so the renderer and the viewer draw them.
+.dnmodel path; the record embeds the body, so it opens on its own. A copy of a shipped body's .dnmodel whose option floor is a terrain
+floor (diffneusim.model.terrain) gives a record that carries that floor's boxes, so the renderer and the viewer draw them.
 """
 import pathlib
 
 import numpy as np
 
-from diffneusim.model import body_path, model_dims, read_model
+from diffneusim.model import body_path, model_dims, model_option, read_model, resolve_body
 
 REQUIRED = ("q", "qd", "dt")
 MUSCLE = ("lce", "activation")
 OPTIONAL = ("action", "reward", "z", "tau")
 
 
-def write_record(body, states, out, *, caption=None, floor=None):
+def write_record(body, states, out, *, caption=None):
     """Write `states` (see the module doc) of `body` to the record `out` (.dnrec); returns the record's summary."""
     path = body_path(body)
     jm = read_model(path)
@@ -60,9 +60,10 @@ def write_record(body, states, out, *, caption=None, floor=None):
     scene = "unitree_g1_track" if path.stem == "unitree_g1" else "fullbody_rl"
     from diffneusim.viz.rl_env_render import render_npz_to_dnrec
     terrain = None
+    floor = model_option(path).get("floor")   # the model's contact floor (its option block), as Model.load runs it
     if floor is not None:
         from diffneusim.model import terrain as _terrain
-        terrain = _terrain.boxes(body, floor)
+        terrain = _terrain.boxes(resolve_body(path)[0], floor)
     return render_npz_to_dnrec(f"body:{path.stem}", data, out, scene_name=scene, caption=caption, dnmodel_path=path, terrain=terrain)
 
 

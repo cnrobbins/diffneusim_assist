@@ -21,11 +21,12 @@ the kernels they did.
   are the original code, registers and stack included. A box broad phase skips the pairs whose geom cannot reach the margin.
 - **Building terrain**: `python -m diffneusim.model.terrain BODY SUFFIX --stairs RISE,RUN,N` (or `--boxes TERRAIN.json`) adds the boxes,
   each colliding with the feet and shanks' floor geoms with their floor pairs' parameters, and registers the build as one of the body's
-  floors: `dn.Model.load(BODY, floor=SUFFIX)`. Shipped: `M356C-SRC` floor `stairs` (3 steps of 0.17 x 0.29 m and a landing).
+  floors, which a model file selects with its option `floor`: `dn.Model.load(write_model(path, BODY, {"floor": SUFFIX}))`. Shipped:
+  `M356C-SRC` floor `stairs` (3 steps of 0.17 x 0.29 m and a landing).
 - **Throughput** (RTX 5070 Laptop, 1024 worlds, f32, 32-step window, `tests/bench_terrain.py` on the `stairs` floor): rollout +0.1%
   standing before the stairs and -4.1% on a step, taped forward + backward -0.4% and -1.7%, against the body without terrain; the
   imitation trainer's epoch +1.9% on the stairs (0.597 s against 0.586 s on the flat floor).
-- **Records and rendering**: `write_record(body, states, out, floor=...)` carries the floor's boxes, drawn in the ground's colour. The
+- **Records and rendering**: `write_record(model, states, out)` carries the boxes of the model's option floor, in the ground's colour. The
   shadow fit takes each geom's own centre (a box far from the world origin cast no shadow), and the paper look's crease pass leaves the
   world body's geoms out, as it does the floor (a surface running past its depth cap creased along that depth).
 - **Tests**: `tests/test_terrain.py` (CPU: the generator, the shipped floor, the colliders against MuJoCo and finite differences on the
